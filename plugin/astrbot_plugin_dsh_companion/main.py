@@ -272,7 +272,7 @@ class Companion(Star):
             return
         event.send = status["original"]
         event.set_extra("dfy_fact_send", None)
-        if status["sent"] and not status["failed"]:
+        if status["sent"] and not status["failed"] and not event.is_stopped():
             try:
                 reply = await bridge_request(event.get_extra("dfy_fact_receipt"), timeout=4)
                 if not reply.get("ok"):

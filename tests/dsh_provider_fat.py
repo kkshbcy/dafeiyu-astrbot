@@ -235,23 +235,23 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
     async def test_fact_context_confirmation_requires_complete_qq_send(self):
         from astrbot.api.message_components import Plain
         plugin = object.__new__(Companion)
-        for failed in (False, True):
+        for failed, stopped in ((False, False), (True, False), (False, True)):
             extra = {"dfy_fact_receipt":{"binding":"a" * 64,"ackFact":"test-receipt"}}
             send = AsyncMock(side_effect=[None, RuntimeError("QQ unavailable") if failed else None])
             event = SimpleNamespace(send=send, get_extra=extra.get, set_extra=extra.__setitem__,
-                get_result=lambda:SimpleNamespace(is_llm_result=lambda:True))
+                get_result=lambda:SimpleNamespace(is_llm_result=lambda:True), is_stopped=lambda:stopped)
             await plugin.track_fact_delivery(event)
             chain = SimpleNamespace(chain=[Plain("实际回答")])
             await event.send(chain)
             if failed:
                 with self.assertRaises(RuntimeError):
                     await event.send(chain)
-            else:
+            elif not stopped:
                 await event.send(chain)
             with patch("plugin.astrbot_plugin_dsh_companion.main.bridge_request",new_callable=AsyncMock) as ack:
                 ack.return_value={"ok":True}
                 await plugin.confirm_fact_delivery(event)
-                if failed:
+                if failed or stopped:
                     ack.assert_not_awaited()
                 else:
                     ack.assert_awaited_once_with(extra["dfy_fact_receipt"],timeout=4)

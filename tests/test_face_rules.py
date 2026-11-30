@@ -357,6 +357,16 @@ for label, ev, want in (
     asyncio.run(plugin.inbound_face_to_text(ev))
     check("identity-tag: " + label, ev.message_str == want, repr(ev.message_str))
 
+for label, sid, nickname, bound, expected in (
+    ("bound-owner-without-admin", "222", "访客", True, "[主人(222)] 在吗"),
+    ("administrator-not-bound", "123456", "访客", False, "[访客(123456)] 在吗"),
+    ("owner-nickname-only", "333", "主人", False, "[群友 主人(333)] 在吗"),
+):
+    ev = _InEvent(sid, nickname, group="g1")
+    ev.set_extra("dfy_qq_sender_is_owner", bound)
+    asyncio.run(plugin.inbound_face_to_text(ev))
+    check("identity-tag: " + label, ev.message_str == expected, repr(ev.message_str))
+
 # 已打过标签的不重复打
 ev = _InEvent("123456", "主号", private=True)
 asyncio.run(plugin.inbound_face_to_text(ev))

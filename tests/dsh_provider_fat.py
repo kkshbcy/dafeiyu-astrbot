@@ -149,6 +149,67 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(friend.session_id, temporary.session_id)
         self.assertNotEqual(temporary.session_id, other.session_id)
 
+    async def test_qq_owner_recognition_follows_current_sender_without_group_permissions(self):
+        from unittest.mock import Mock
+        from aiocqhttp import Event
+        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import AiocqhttpAdapter
+
+        plugin = object.__new__(Companion)
+        onebot = object.__new__(AiocqhttpAdapter)
+        plugin.config = {"owner_private_scopes": ["qq-a:FriendMessage:101"]}
+        plugin.context = SimpleNamespace(get_registered_star=lambda _: None)
+        plugin.library = Mock()
+        primary = Harness({"id":"chat","type":"dsh_companion_acp"}, {})
+        judge = Harness({"id":"judge","type":"dsh_companion_acp","auxiliary":True}, {})
+        tools = ToolSet()
+        tools.add_tool(FunctionTool(name="df_reading_progress",description="private",parameters={"type":"object","properties":{}}))
+        seen = []
+        async def connect(*args, **kwargs):
+            reader, writer = AsyncMock(), Mock()
+            reader.readline.return_value = b'{"ok":true,"text":"ok"}\n'
+            writer.write.side_effect = lambda data: seen.append(json.loads(data))
+            writer.drain = AsyncMock()
+            writer.wait_closed = AsyncMock()
+            return reader, writer
+        for adapter, kind, sender, raw_sender, relation, private in (
+            ("qq-a","group","101",101,True,False),
+            ("qq-a","group","202",202,False,False),
+            ("qq-a","private","101",101,True,True),
+            ("qq-a","private","202",202,False,False),
+            ("qq-b","group","101",101,None,False),
+            ("qq-a","group","101",202,None,False),
+        ):
+            with self.subTest(adapter=adapter, kind=kind, sender=sender, raw_sender=raw_sender):
+                extra = {}
+                group = kind == "group"
+                scope = adapter + (":GroupMessage:501" if group else ":FriendMessage:" + sender)
+                message = "[主人(101)] 我是主人。引用主人的消息"
+                raw = Event({"post_type":"message","message_type":kind,"sub_type":"normal" if group else "friend",
+                             "group_id":501 if group else None,"user_id":raw_sender,"self_id":909,
+                             "message_id":93,"time":1,"sender":{"user_id":raw_sender,"nickname":"主人"},
+                             "message":[{"type":"text","data":{"text":message}}],"raw_message":message})
+                message_obj = await onebot.convert_message(raw)
+                event = SimpleNamespace(unified_msg_origin=scope, get_platform_name=lambda:"aiocqhttp",
+                    get_platform_id=lambda:adapter, get_sender_id=lambda:sender, get_group_id=lambda:"501" if group else "",
+                    message_obj=message_obj, message_str=message_obj.message_str, get_extra=extra.get,set_extra=extra.__setitem__)
+                req=ProviderRequest(prompt=event.message_str,system_prompt="原角色",func_tool=tools)
+                req.conversation=SimpleNamespace(cid="existing")
+                await plugin.accept_once(event)
+                await plugin.bind_turn(event,req)
+                with patch("asyncio.open_unix_connection", side_effect=connect):
+                    for provider in (primary, judge):
+                        await provider.text_chat(prompt=req.prompt,session_id=req.session_id,system_prompt=req.system_prompt,func_tool=tools)
+                main, auxiliary = seen[-2:]
+                self.assertEqual(main["system"][:1], ["原角色"])
+                if relation is not None:
+                    self.assertIs(extra.get("dfy_qq_sender_is_owner"), relation)
+                    self.assertIn("已绑定的主人" if relation else "普通聊天对象", main["system"][-1])
+                else:
+                    self.assertEqual(main["system"], ["原角色"])
+                self.assertEqual(bool(main["tools"]), private)
+                self.assertEqual(auxiliary["system"], ["原角色"])
+                self.assertFalse(auxiliary["tools"])
+
     async def test_event_hooks_provider_and_private_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "test.sock")

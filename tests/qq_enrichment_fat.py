@@ -11,6 +11,8 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot_plugin_memewiki.main import MemeWiki
 from astrbot_plugin_video_storyboard.main import VideoStoryboardPlugin
+from astrbot_plugin_video_storyboard.knowledge import Knowledge
+from astrbot_plugin_video_storyboard.bilibili import VideoError
 from plugin.astrbot_plugin_dsh_companion.contract import allowed_tools
 from plugin.astrbot_plugin_dsh_companion.main import Companion, Harness
 
@@ -148,6 +150,84 @@ class EnrichmentTests(unittest.IsolatedAsyncioTestCase):
             bot.route(event("11", chain=[link]))
         with patch("time.monotonic", return_value=240):
             self.assertFalse(bot.route(event("11", chain=request))["refs"])
+
+    async def test_discussed_video_survives_other_sharers_and_opposing_opinions(self):
+        bot = object.__new__(VideoStoryboardPlugin)
+        bot.config = {"chat_trigger_mode": "passive", "long_video_notice_enabled": False}
+        bot.context = NS(get_config=lambda _: {}, get_registered_star=lambda _: None)
+        bot.pending_shares = {}
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        knowledge = Knowledge(Path(tmp) / "video.sqlite")
+        knowledge.remember(bot.scope(event("11")), "old", {"title": "别人的旧视频"})
+        bot.analyzer = NS(knowledge=knowledge)
+        async def understand(ref, *args, **kwargs):
+            return {"title": ref["bvid"], "understanding": "铜管突然停住", "visual": True}
+        bot.analyzer.understand = AsyncMock(side_effect=understand)
+        at = NS(type="at", qq="700")
+        def plain(text):
+            return NS(type="plain", text=text)
+        async def turn(user, text, *chain, room="11"):
+            e = event(room, text, [at, *chain, plain(text)])
+            e.get_sender_id = lambda: user
+            req = NS(extra_user_content_parts=[], func_tool=None)
+            await bot.on_message(e)
+            await bot.inject_video_knowledge(e, req)
+            return str(req.extra_user_content_parts)
+        a, b = "BV1GJ411x7h7", "BV11Rsb6sEPy"
+        await turn("甲", a)
+        await turn("乙", b)
+        for opinion in ("你看到了吗", "我很喜欢这个结尾，你呢", "我觉得结尾有点用力过猛，你呢"):
+            answer = await turn("甲", opinion)
+            self.assertIn(a, answer)
+            self.assertNotIn(b, answer)
+        self.assertEqual(bot.analyzer.understand.await_count, 2)
+        self.assertNotIn(a, await turn("甲", "看到了吗", room="22"))
+        self.assertNotIn("别人的旧视频", await turn("丙", "刚才那个视频怎么样"))
+        self.assertIn("别人的旧视频", await turn("甲", "之前的《别人的旧视频》怎么样"))
+        quoted = NS(type="reply", chain=[plain(b)])
+        answer = await turn("甲", "评价下", quoted)
+        self.assertIn(b, answer)
+        self.assertNotIn(a, answer)
+        self.assertNotIn(b, await turn("甲", "这张图怎么样", NS(type="image")))
+        self.assertNotIn(b, await turn("甲", "看到了吗"))
+        self.assertNotIn("别人的旧视频", await turn("甲", "刚才有人叫我吗"))
+
+    async def test_slow_old_video_cannot_replace_new_one_and_failed_read_can_retry(self):
+        bot = object.__new__(VideoStoryboardPlugin)
+        bot.config = {"chat_trigger_mode": "passive", "private_chat": True, "long_video_notice_enabled": False}
+        bot.context = NS(get_config=lambda _: {}, get_registered_star=lambda _: None)
+        bot.pending_shares = {}
+        a, b = "BV1GJ411x7h7", "BV11Rsb6sEPy"
+        started, resume = asyncio.Event(), asyncio.Event()
+        async def read(ref, *args, **kwargs):
+            if ref["bvid"] == a:
+                started.set()
+                await resume.wait()
+            return {"title": ref["bvid"], "understanding": "街灯逐盏亮起"}
+        bot.analyzer = NS(understand=AsyncMock(side_effect=read))
+        async def turn(text):
+            e = event("", text, [NS(type="plain", text=text)])
+            e.unified_msg_origin = "qq:FriendMessage:751"
+            req = NS(extra_user_content_parts=[], func_tool=None)
+            await bot.on_message(e)
+            await bot.inject_video_knowledge(e, req)
+            return str(req.extra_user_content_parts)
+        early = asyncio.create_task(turn("评价下 " + a))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertIn(b, await turn("评价下 " + b))
+        finally:
+            resume.set()
+            await early
+        self.assertIn(b, await turn("你看到了吗"))
+        self.assertEqual(bot.analyzer.understand.await_count, 2)
+        with patch("time.monotonic", return_value=10**12):
+            self.assertNotIn(b, await turn("你看到了吗"))
+        self.assertNotIn(a, await turn(a))
+        bot.analyzer.understand.side_effect = VideoError("这次没读到")
+        self.assertIn("这次没读到", await turn("看到了吗"))
+        bot.analyzer.understand.side_effect = read
+        self.assertIn(a, await turn("看到了吗"))
 
 if __name__ == "__main__":
     unittest.main()

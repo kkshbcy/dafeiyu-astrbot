@@ -8,6 +8,19 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { start } from '../deploy/dsh-companion/server.mjs';
+import { updateShareConversation } from '../deploy/dsh-companion/share-conversation.mjs';
+
+test('sharing edits preserve the rest of the selected card and are repeatable', () => {
+  const card = ['鲸鱼娘', '- **说自己的看法**：旧约定', '私聊与群聊', '- **一起看 B 站**：旧约定', ''].join('\r\n');
+  const updated = updateShareConversation(card);
+  const lines = updated.split('\r\n');
+  assert.deepEqual([lines[0], lines[2], lines[4]], ['鲸鱼娘', '私聊与群聊', '']);
+  assert.equal(lines.length, 5);
+  assert.notEqual(updated, card);
+  assert.equal(updateShareConversation(updated), updated);
+  assert.throws(() => updateShareConversation(card + card));
+  assert.throws(() => updateShareConversation('另一张卡'));
+});
 
 const fixture=fileURLToPath(new URL('./dsh-fixtures/acp.mjs',import.meta.url));
 const base={binding:'a'.repeat(64),system:['心境 A'],history:[{role:'user',content:'第一天'}],

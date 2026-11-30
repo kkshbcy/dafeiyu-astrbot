@@ -6,7 +6,8 @@ import re
 from urllib.parse import unquote
 
 
-PUBLIC = {"generate_image", "query_image_presets", "recall_long_term_memory", "memorize_long_term_memory"}
+PUBLIC = {"generate_image", "query_image_presets", "recall_long_term_memory", "memorize_long_term_memory",
+          "df_brief_wait"}
 PRIVATE = {"df_reading_progress", "df_read_book", "df_list_books", "df_goal", "df_curiosity_resolve",
            "df_method", "df_life_status", "df_workshop", "df_interest", "df_recall", "df_knowledge"}
 MAX_HISTORY_BYTES = 384 * 1024

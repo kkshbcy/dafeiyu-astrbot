@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 from collections import OrderedDict
+from weakref import WeakValueDictionary
 
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api import logger
@@ -15,11 +16,13 @@ from .contract import (allowed_tools, check_proposal, conversation_key, natural_
                        owner_private, pack_messages, prepare_qq_image_reply)
 from .library import Library
 from .qq_images import is_image_followup
+from .turn_wait import TurnWait, WAIT_INSTRUCTIONS
 
 
 TYPE = "dsh_companion_acp"
 # Only the normal event hook mints a ticket. Background appraisals are isolated.
 tickets = OrderedDict()
+turn_waits = WeakValueDictionary()
 previous = provider_cls_map.get(TYPE)
 if previous and getattr(previous.cls_type, "__module__", "") == __name__:
     provider_cls_map.pop(TYPE)
@@ -95,10 +98,19 @@ class Harness(Provider):
         packet["tools"] = allowed_tools(schemas, bool(ticket), owner, qq=qq)
         if image_followup:
             packet["tools"] = [tool for tool in packet["tools"] if tool["name"] != "generate_image"]
+        wait = turn_waits.get(session_id) if ticket else None
+        if wait is not None:
+            packet["system"].append(WAIT_INSTRUCTIONS)
+        if wait is None or wait.deadline is not None:
+            packet["tools"] = [tool for tool in packet["tools"] if tool["name"] != "df_brief_wait"]
         packet["event"] = message_id
         if qq_direct and not tool_calls_result and not image_followup:
             packet["qqDirect"] = qq_direct
-        response = await bridge_request(packet)
+        if wait is None:
+            response = await bridge_request(packet)
+        else:
+            async with wait.working():
+                response = await bridge_request(packet)
         if receipt_state is not None and response.get("factReceipt") and "qqDirect" in packet:
             receipt_state.update(binding=packet["binding"], ackFact=response["factReceipt"])
         if not response.get("ok"):
@@ -228,6 +240,15 @@ class Companion(Star):
                 if not conversation:
                     conversation = await manager.new_conversation(scope)
         ticket = "dfy:" + uuid.uuid4().hex
+        if getattr(event, "get_extra", lambda key: None)("dfy_admitted") is True:
+            wait = event.get_extra("dfy_turn_wait")
+            if wait is None:
+                async def acknowledge():
+                    if not event.is_stopped() and not event.get_extra("bili_chat_notice_started"):
+                        await event.send(event.plain_result("等我一下。"))
+                wait = TurnWait(acknowledge)
+                event.set_extra("dfy_turn_wait", wait)
+            turn_waits[ticket] = wait
         direct = self.direct_group_question(event)
         receipt_state = {} if direct else None
         if direct:
@@ -290,6 +311,47 @@ class Companion(Star):
             yield event.plain_result("生图暂时不可用。")
         elif message := await delivery.retry(event):
             yield event.plain_result(message)
+
+    @filter.llm_tool(name="df_brief_wait")
+    async def request_brief_wait(self, event: AstrMessageEvent):
+        """需要较久且适合先招呼对方时选用一次。继续完成原来的事；只要结果或任务很快时直接做。"""
+        wait = event.get_extra("dfy_turn_wait")
+        if wait is None or event.get_extra("dfy_admitted") is not True:
+            raise ValueError("当前没有可回应的聊天请求")
+        wait.request()
+        return "继续处理对方的请求，完成后直接给结果。等待提示由聊天端负责。"
+
+    @filter.on_using_llm_tool()
+    async def begin_tool_wait(self, event: AstrMessageEvent, tool, tool_args):
+        await self.finish_tool_wait(event)
+        wait = event.get_extra("dfy_turn_wait")
+        if wait is None or tool.name in {"df_brief_wait", "generate_image"}:
+            return
+        timer = wait.start()
+        if timer is not None:
+            # Agent cancellation can bypass the tool-end hook.
+            owner = asyncio.current_task()
+            def cancel_unfinished(task):
+                if not timer.done():
+                    timer.cancel()
+            owner.add_done_callback(cancel_unfinished)
+            event.set_extra("dfy_tool_wait", (timer, owner, cancel_unfinished))
+
+    @filter.on_llm_tool_respond()
+    async def end_tool_wait(self, event: AstrMessageEvent, tool, tool_args, result):
+        await self.finish_tool_wait(event)
+
+    @filter.on_llm_response(priority=100003)
+    async def close_turn_wait(self, event: AstrMessageEvent, response):
+        await self.finish_tool_wait(event)
+
+    async def finish_tool_wait(self, event):
+        pending = event.get_extra("dfy_tool_wait")
+        if pending is not None:
+            event.set_extra("dfy_tool_wait", None)
+            timer, owner, cancel = pending
+            owner.remove_done_callback(cancel)
+            await event.get_extra("dfy_turn_wait").finish(timer)
 
     @filter.llm_tool(name="df_reading_progress")
     async def progress(self, event: AstrMessageEvent, title: str, note: str = ""):

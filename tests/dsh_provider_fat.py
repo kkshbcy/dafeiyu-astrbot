@@ -11,10 +11,57 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.provider.entities import ProviderRequest
 from plugin.astrbot_plugin_dsh_companion.library import Library
 from plugin.astrbot_plugin_dsh_companion.main import Companion, Harness
+from plugin.astrbot_plugin_dsh_companion.turn_wait import WAIT_INSTRUCTIONS
 import json
 
 
 class EntryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_generic_wait_is_optional_and_local_to_the_active_conversation(self):
+        plugin = object.__new__(Companion)
+        plugin.config = {}
+        provider = Harness({"id": "chat", "type": "dsh_companion_acp"}, {})
+        judge = Harness({"id": "judge", "type": "dsh_companion_acp", "auxiliary": True}, {})
+        tools = ToolSet()
+        tools.add_tool(FunctionTool(name="df_brief_wait", description="wait", parameters={"type": "object", "properties": {}}))
+
+        for platform in ("wechat_native", "aiocqhttp"):
+            with self.subTest(platform=platform):
+                extras = {"dfy_admitted": True}
+                event = SimpleNamespace(get_platform_name=lambda: platform, message_str="帮我查一下",
+                    unified_msg_origin="chat:FriendMessage:101", get_sender_id=lambda: "101",
+                    message_obj=SimpleNamespace(message_str="帮我查一下", message_id="10", raw_message={}),
+                    get_extra=extras.get, set_extra=extras.__setitem__, is_stopped=lambda: False,
+                    send=AsyncMock(), plain_result=lambda text: text)
+                plugin.context = SimpleNamespace(get_registered_star=lambda _: None)
+                req = ProviderRequest(prompt="查资料", system_prompt="原角色")
+                req.conversation = SimpleNamespace(cid="abc")
+                await plugin.bind_turn(event, req)
+                state = extras["dfy_turn_wait"]
+                state.delay = 0
+                packets = []
+                async def bridge(packet):
+                    packets.append(packet)
+                    await asyncio.sleep(.01)
+                    return {"ok": True, "text": "查到了，两个版本的日期差了三天。"}
+                async def chat(p):
+                    return await p.text_chat(prompt=req.prompt, session_id=req.session_id,
+                        system_prompt=req.system_prompt, func_tool=tools)
+                with patch("plugin.astrbot_plugin_dsh_companion.main.bridge_request", side_effect=bridge):
+                    await chat(provider)
+                    self.assertIn(WAIT_INSTRUCTIONS, packets[-1]["system"])
+                    self.assertEqual([t["name"] for t in packets[-1]["tools"]], ["df_brief_wait"])
+                    event.send.assert_not_awaited()
+                    await plugin.request_brief_wait(event)
+                    await chat(judge)
+                    self.assertNotIn(WAIT_INSTRUCTIONS, packets[-1]["system"])
+                    self.assertFalse(packets[-1]["tools"])
+                    event.send.assert_not_awaited()
+                    response = await chat(provider)
+                    self.assertEqual(response.completion_text, "查到了，两个版本的日期差了三天。")
+                    self.assertFalse(packets[-1]["tools"])
+                    await chat(provider)
+                    event.send.assert_awaited_once_with("等我一下。")
+
     async def test_qq_identity_prefix_and_elliptical_question_use_task_records(self):
         from datetime import datetime
         from plugin.astrbot_plugin_dsh_companion.qq_images import QQImageDelivery
@@ -208,12 +255,14 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertNotIn("qqDirect", main)
                 self.assertNotIn("qqDirect", auxiliary)
-                self.assertEqual(main["system"][:1], ["原角色"])
+                self.assertEqual(main["system"][-1], WAIT_INSTRUCTIONS)
+                role_instructions = main["system"][:-1]
+                self.assertEqual(role_instructions[:1], ["原角色"])
                 if relation is not None:
                     self.assertIs(extra.get("dfy_qq_sender_is_owner"), relation)
-                    self.assertIn("已绑定的主人" if relation else "普通聊天对象", main["system"][-1])
+                    self.assertIn("已绑定的主人" if relation else "普通聊天对象", role_instructions[-1])
                 else:
-                    self.assertEqual(main["system"], ["原角色"])
+                    self.assertEqual(role_instructions, ["原角色"])
                 self.assertEqual(bool(main["tools"]), private)
                 self.assertEqual(auxiliary["system"], ["原角色"])
                 self.assertFalse(auxiliary["tools"])

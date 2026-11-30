@@ -123,5 +123,7 @@ class CompanionContractTest(unittest.TestCase):
         qq_tool, = self.bridge.allowed_tools(schema, True, False, qq=True)
         self.assertIn("当下的心境", qq_tool["description"])
         self.assertIn("不调用这个工具", qq_tool["description"])
+        self.assertIn("这一次愿意分享，就在本轮调用", qq_tool["description"])
+        self.assertIn("上次没发", qq_tool["description"])
         self.assertEqual(original["description"], "画图")
         self.assertEqual(self.bridge.allowed_tools(schema, True, False), [original])

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { start } from '../deploy/dsh-companion/server.mjs';
-import { updateShareConversation } from '../deploy/dsh-companion/share-conversation.mjs';
+import { updateSelfieConversation, updateShareConversation } from '../deploy/dsh-companion/share-conversation.mjs';
 import { updateAnswerPersona, updatePrivateAnswerStyle } from '../deploy/dsh-companion/answer-depth.mjs';
 
 test('answer depth follows the question across private config layouts and preserves personal boundaries', () => {
@@ -49,6 +49,17 @@ test('sharing edits preserve the rest of the selected card and are repeatable', 
 });
 
 const fixture=fileURLToPath(new URL('./dsh-fixtures/acp.mjs',import.meta.url));
+test('自拍意愿的更新只作用于当前角色卡的照片段落', () => {
+  const card = '鲸鱼娘\r\n- **给不给看心情**：旧的照片习惯\r\n- **形象与看图**：保留本人设定\r\n';
+  const updated = updateSelfieConversation(card);
+  assert.match(updated, /缘由/);
+  assert.match(updated, /这次想不想/);
+  assert.match(updated, /仍然不想/);
+  assert.deepEqual(updated.split('\r\n').filter((_, i) => i !== 1), ['鲸鱼娘', '- **形象与看图**：保留本人设定', '']);
+  assert.equal(updateSelfieConversation(updated), updated);
+  assert.throws(() => updateSelfieConversation('别的角色'));
+  assert.throws(() => updateSelfieConversation(card + card));
+});
 const base={binding:'a'.repeat(64),system:['心境 A'],history:[{role:'user',content:'第一天'}],
             recent:[{role:'user',content:'接着说'}],images:[],tools:[],event:'m1'};
 function ask(socket,input){

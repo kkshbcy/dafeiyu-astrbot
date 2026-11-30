@@ -62,12 +62,16 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
         for receipt in ("图片已生成", "生成失败", "供应商结果未知", accepted, None):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as tmp:
                 path = str(Path(tmp) / "tool.sock")
-                calls, sent = [], []
+                calls, sent, packets = [], [], []
+                selfie = receipt in (accepted, None)
+                prompt = "发一张，让群友认识下你" if selfie else "画云"
+                history = [{"role":"assistant","content":"先聊聊，为什么想要照片？"}] if selfie else []
                 async def answer(reader, writer):
                     packet = json.loads(await reader.readline())
+                    packets.append(packet)
                     results = [m["content"] for m in packet["recent"] if m["role"] == "tool"]
                     sent.append(results)
-                    result = {"ok":True, "call":{"name":"generate_image","id":"first","args":{"prompt":"云"}}}
+                    result = {"ok":True, "call":{"name":"generate_image","id":"first","args":{"prompt":"鲸鱼娘自拍" if selfie else "云"}}}
                     if receipt is None:
                         result = {"ok": True, "text": "今天不太想给人看，改天嘛。"}
                     elif results:
@@ -92,11 +96,11 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                         get_curr_conversation_id=AsyncMock(return_value="fat-cid")))
                     event=SimpleNamespace(unified_msg_origin="test:GroupMessage:room",message_obj=SimpleNamespace(
                         message_id="message",raw_message={"post_type":"message","sub_type":"normal"}),
-                        message_str="画云",get_platform_name=lambda:"aiocqhttp",get_sender_id=lambda:"member")
+                        message_str=prompt,get_platform_name=lambda:"aiocqhttp",get_sender_id=lambda:"member")
                     tools=ToolSet()
                     tools.add_tool(FunctionTool(name="generate_image",description="FAT",
                         parameters={"type":"object","properties":{"prompt":{"type":"string"}}}))
-                    req=ProviderRequest(prompt="画云",system_prompt="FAT",func_tool=tools)
+                    req=ProviderRequest(prompt=prompt,contexts=history,system_prompt="FAT",func_tool=tools)
                     await plugin.bind_turn(event,req)
                     runner=ToolLoopAgentRunner()
                     provider=Harness({"id":"fat","type":"dsh_companion_acp"},{})
@@ -105,6 +109,11 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                     async for _ in runner.step_until_done(3):
                         pass
                     self.assertEqual(sent[0],[])
+                    if selfie:
+                        self.assertEqual(packets[0]["recent"][-1]["content"], prompt)
+                        self.assertIn({"role":"assistant","content":"先聊聊，为什么想要照片？"}, packets[0]["history"])
+                        photo_tool, = [tool for tool in packets[0]["tools"] if tool["name"] == "generate_image"]
+                        self.assertIn("上次没发", photo_tool["description"])
                     text = runner.get_final_llm_resp().completion_text
                     if receipt is None:
                         self.assertEqual(calls, [])

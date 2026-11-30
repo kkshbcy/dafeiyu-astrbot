@@ -150,6 +150,8 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                 value = {"ok":True, "text":"记住了"}
                 if any(t["name"]=="generate_image" for t in packet["tools"]):
                     value = {"ok":True,"call":{"name":"generate_image","args":{"prompt":"云"},"id":"a"}}
+                if packet["recent"][-1]["content"] == "群聊" and any(t["name"] == "send_meme" for t in packet["tools"]):
+                    value = {"ok": True, "call": {"name": "send_meme", "args": {"target": "happy"}, "id": "group-meme"}}
                 writer.write(json.dumps(value,ensure_ascii=False).encode()+b"\n")
                 await writer.drain()
                 writer.close()
@@ -177,7 +179,7 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
             primary=Harness({"id":"test-provider","type":"dsh_companion_acp"}, {})
             def toolset():
                 tools=ToolSet()
-                for n in ("df_reading_progress","generate_image","run_shell"):
+                for n in ("df_reading_progress","generate_image","send_meme","run_shell"):
                     tools.add_tool(FunctionTool(name=n,description=n,parameters={"type":"object","properties":{}}))
                 return tools
             req=ProviderRequest(prompt="今天读第二章",session_id=scope,system_prompt="心里牵挂",func_tool=toolset())
@@ -186,14 +188,16 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                 func_tool=req.func_tool,conversation_id="thread-a")
             self.assertEqual(result.tools_call_name,["generate_image"])
             self.assertEqual(captured[-1]["system"],["心里牵挂"])
-            self.assertEqual({t["name"] for t in captured[-1]["tools"]},{"df_reading_progress","generate_image"})
+            self.assertEqual({t["name"] for t in captured[-1]["tools"]},{"df_reading_progress","generate_image","send_meme"})
             with self.assertRaisesRegex(RuntimeError,"已经提交"):
                 await primary.text_chat(prompt=req.prompt,session_id=req.session_id,func_tool=req.func_tool,conversation_id="thread-a")
             group=event("testqq:GroupMessage:test-room")
             await plugin.bind_turn(group,req)
-            await primary.text_chat(prompt="群聊",session_id=req.session_id,func_tool=req.func_tool)
+            group_reply = await primary.text_chat(prompt="群聊", session_id=req.session_id, func_tool=req.func_tool)
+            self.assertEqual(group_reply.tools_call_name, ["send_meme"])
+            self.assertEqual(group_reply.tools_call_args, [{"target": "happy"}])
             self.assertTrue(captured[-1]["binding"])
-            self.assertEqual({t["name"] for t in captured[-1]["tools"]},{"generate_image"})
+            self.assertEqual({t["name"] for t in captured[-1]["tools"]},{"generate_image","send_meme"})
             with self.assertRaises(PermissionError):
                 await plugin.progress(group,"一本书","秘密")
             await plugin.progress(owner,"一本书","第二章")

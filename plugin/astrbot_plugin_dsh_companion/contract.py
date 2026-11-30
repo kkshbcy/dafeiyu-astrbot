@@ -48,6 +48,8 @@ def conversation_key(scope, conversation):
 
 def allowed_tools(schemas, main_turn, owner, *, qq=False):
     permitted = (PUBLIC | PRIVATE if owner else PUBLIC) if main_turn else set()
+    if main_turn and qq:
+        permitted = permitted | {"send_meme"}
     tools = [s["function"] for s in schemas if s.get("type") == "function"
              and s.get("function", {}).get("name") in permitted]
     if not qq:

@@ -63,6 +63,16 @@ class CompanionContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bridge.check_proposal({"name":"run_shell","args":{},"id":"1"}, [])
 
+    def test_meme_delivery_is_scoped_to_primary_qq_turns(self):
+        schema = {"type": "function", "function": {"name": "send_meme", "parameters": {"type": "object"}}}
+        for owner in (False, True):
+            for main_turn in (False, True):
+                for qq in (False, True):
+                    with self.subTest(owner=owner, main_turn=main_turn, qq=qq):
+                        tools = self.bridge.allowed_tools([schema], main_turn, owner, qq=qq)
+                        self.assertEqual(tools, [schema["function"]] if main_turn and qq else [])
+        self.assertEqual(self.bridge.allowed_tools([], True, True, qq=True), [])
+
     def test_photo_ack_uses_the_current_tool_receipt_and_sounds_like_chat(self):
         packet = self.bridge.pack_messages([
             {"role": "user", "content": "发张自拍吧"},

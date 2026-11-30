@@ -191,7 +191,9 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                 message_obj = await onebot.convert_message(raw)
                 event = SimpleNamespace(unified_msg_origin=scope, get_platform_name=lambda:"aiocqhttp",
                     get_platform_id=lambda:adapter, get_sender_id=lambda:sender, get_group_id=lambda:"501" if group else "",
-                    message_obj=message_obj, message_str=message_obj.message_str, get_extra=extra.get,set_extra=extra.__setitem__)
+                    message_obj=message_obj, message_str=message_obj.message_str, get_messages=lambda:message_obj.message,
+                    get_extra=extra.get,set_extra=extra.__setitem__)
+                extra["dfy_qq_turn"] = "mention" if sender == "101" else "ambient"
                 req=ProviderRequest(prompt=event.message_str,system_prompt="原角色",func_tool=tools)
                 req.conversation=SimpleNamespace(cid="existing")
                 await plugin.accept_once(event)
@@ -200,6 +202,12 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                     for provider in (primary, judge):
                         await provider.text_chat(prompt=req.prompt,session_id=req.session_id,system_prompt=req.system_prompt,func_tool=tools)
                 main, auxiliary = seen[-2:]
+                if group and sender == "101":
+                    self.assertEqual(main["qqDirect"]["text"], message)
+                    self.assertRegex(main["qqDirect"]["speaker"], r"^[a-f0-9]{64}$")
+                else:
+                    self.assertNotIn("qqDirect", main)
+                self.assertNotIn("qqDirect", auxiliary)
                 self.assertEqual(main["system"][:1], ["原角色"])
                 if relation is not None:
                     self.assertIs(extra.get("dfy_qq_sender_is_owner"), relation)
@@ -209,6 +217,45 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bool(main["tools"]), private)
                 self.assertEqual(auxiliary["system"], ["原角色"])
                 self.assertFalse(auxiliary["tools"])
+
+    def test_direct_fact_question_keeps_only_this_speakers_burst_and_quoted_text(self):
+        from astrbot.api.message_components import At, Plain, Reply
+        extra = {"dfy_qq_turn":"addressed", "dfy_qq_burst_texts":["这个版本", "入口在哪"]}
+        parts = [Reply(id=22, chain=[Plain("之前聊的是沉没之城")]), At(qq="999"), Plain("原始话")]
+        event = SimpleNamespace(get_platform_name=lambda:"aiocqhttp", unified_msg_origin="qq:GroupMessage:501",
+            get_extra=extra.get, get_messages=lambda:parts, get_sender_id=lambda:"101", message_str="[群成员(101)] 可能混入系统标签")
+        question = Companion.direct_group_question(event)
+        self.assertEqual((question["text"],question["reference"]), ("这个版本\n入口在哪","之前聊的是沉没之城"))
+        extra.pop("dfy_qq_burst_texts")
+        extra["dfy_qq_turn"] = "quote"
+        self.assertEqual(Companion.direct_group_question(event)["text"], "原始话")
+        extra["dfy_qq_turn"] = "owner_help"
+        self.assertIsNone(Companion.direct_group_question(event))
+
+    async def test_fact_context_confirmation_requires_complete_qq_send(self):
+        from astrbot.api.message_components import Plain
+        plugin = object.__new__(Companion)
+        for failed in (False, True):
+            extra = {"dfy_fact_receipt":{"binding":"a" * 64,"ackFact":"test-receipt"}}
+            send = AsyncMock(side_effect=[None, RuntimeError("QQ unavailable") if failed else None])
+            event = SimpleNamespace(send=send, get_extra=extra.get, set_extra=extra.__setitem__,
+                get_result=lambda:SimpleNamespace(is_llm_result=lambda:True))
+            await plugin.track_fact_delivery(event)
+            chain = SimpleNamespace(chain=[Plain("实际回答")])
+            await event.send(chain)
+            if failed:
+                with self.assertRaises(RuntimeError):
+                    await event.send(chain)
+            else:
+                await event.send(chain)
+            with patch("plugin.astrbot_plugin_dsh_companion.main.bridge_request",new_callable=AsyncMock) as ack:
+                ack.return_value={"ok":True}
+                await plugin.confirm_fact_delivery(event)
+                if failed:
+                    ack.assert_not_awaited()
+                else:
+                    ack.assert_awaited_once_with(extra["dfy_fact_receipt"],timeout=4)
+                self.assertIs(event.send,send)
 
     async def test_event_hooks_provider_and_private_tool(self):
         with tempfile.TemporaryDirectory() as tmp:

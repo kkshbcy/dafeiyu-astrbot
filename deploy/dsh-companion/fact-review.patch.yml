@@ -1,0 +1,3 @@
+# The router and source reviewer read supplied data only.
+- id: tool-web
+  disabled: true

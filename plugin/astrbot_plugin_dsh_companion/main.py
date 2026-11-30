@@ -5,6 +5,8 @@ import uuid
 from collections import OrderedDict
 
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api import logger
+from astrbot.api.message_components import Plain, Record, Reply
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest, ProviderType
 from astrbot.core.provider.provider import Provider
@@ -23,6 +25,25 @@ if previous and getattr(previous.cls_type, "__module__", "") == __name__:
     provider_cls_map.pop(TYPE)
     if previous in provider_registry:
         provider_registry.remove(previous)
+
+
+async def bridge_request(packet, timeout=210):
+    payload = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(payload) > 22 * 1024 * 1024:
+        raise ValueError("本轮附件超过 DSH 输入上限")
+    socket = os.environ.get("DAFEIYU_DSH_SOCKET", "/run/dafeiyu-dsh/chat.sock")
+    async with asyncio.timeout(timeout):
+        reader, writer = await asyncio.open_unix_connection(socket, limit=2 * 1024 * 1024)
+        try:
+            writer.write(payload + b"\n")
+            await writer.drain()
+            raw = await reader.readline()
+            if not raw:
+                raise RuntimeError("DSH 桥连接中断")
+            return json.loads(raw)
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
 
 @register_provider_adapter(TYPE, "官方 DSH · ACP", provider_type=ProviderType.CHAT_COMPLETION,
@@ -47,8 +68,8 @@ class Harness(Provider):
                         func_tool=None, contexts=None, system_prompt=None, tool_calls_result=None,
                         model=None, extra_user_content_parts=None, **kwargs):
         ticket = None if self.provider_config.get("auxiliary") else tickets.get(session_id)
-        scope, owner, message_id, fallback_cid, submitted, image_followup, image_status, qq, sender_owner = (
-            ticket or ("", False, "", None, set(), False, None, False, None)
+        scope, owner, message_id, fallback_cid, submitted, image_followup, image_status, qq, sender_owner, qq_direct, receipt_state = (
+            ticket or ("", False, "", None, set(), False, None, False, None, None, None)
         )
         if image_status:
             return LLMResponse(role="assistant", completion_text=image_status)
@@ -75,22 +96,11 @@ class Harness(Provider):
         if image_followup:
             packet["tools"] = [tool for tool in packet["tools"] if tool["name"] != "generate_image"]
         packet["event"] = message_id
-        payload = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()
-        if len(payload) > 22 * 1024 * 1024:
-            raise ValueError("本轮附件超过 DSH 输入上限")
-        socket = os.environ.get("DAFEIYU_DSH_SOCKET", "/run/dafeiyu-dsh/chat.sock")
-        async with asyncio.timeout(210):
-            reader, writer = await asyncio.open_unix_connection(socket, limit=2 * 1024 * 1024)
-            try:
-                writer.write(payload + b"\n")
-                await writer.drain()
-                raw = await reader.readline()
-                if not raw:
-                    raise RuntimeError("DSH 桥连接中断")
-                response = json.loads(raw)
-            finally:
-                writer.close()
-                await writer.wait_closed()
+        if qq_direct and not tool_calls_result and not image_followup:
+            packet["qqDirect"] = qq_direct
+        response = await bridge_request(packet)
+        if receipt_state is not None and response.get("factReceipt") and "qqDirect" in packet:
+            receipt_state.update(binding=packet["binding"], ackFact=response["factReceipt"])
         if not response.get("ok"):
             raise RuntimeError("DSH 未完成本轮：" + str(response.get("error", "unavailable"))[:90])
         if response.get("call"):
@@ -161,6 +171,26 @@ class Companion(Star):
         star = self.context.get_registered_star("astrbot_plugin_image_generation")
         return getattr(star.star_cls, "qq_image_delivery", None) if star and star.activated else None
 
+    @staticmethod
+    def direct_group_question(event):
+        if event.get_platform_name() != "aiocqhttp" or ":GroupMessage:" not in event.unified_msg_origin:
+            return None
+        extra = getattr(event, "get_extra", None)
+        if not extra or extra("dfy_qq_turn") not in {"mention", "addressed", "quote"}:
+            return None
+        parts = event.get_messages()
+        burst = extra("dfy_qq_burst_texts")
+        text = ("\n".join(burst) if burst else "".join(c.text for c in parts if isinstance(c, Plain))).strip()
+        if not text:
+            return None
+        question = {"text": text[:3000], "speaker": conversation_key(event.unified_msg_origin, str(event.get_sender_id()))}
+        quoted = next((c for c in parts if isinstance(c, Reply)), None)
+        if quoted:
+            reference = "".join(c.text for c in quoted.chain or () if isinstance(c, Plain)) or quoted.message_str
+            if reference:
+                question["reference"] = reference[:800]
+        return question
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=99999)
     async def accept_once(self, event: AstrMessageEvent):
         if event.get_platform_name() not in {"aiocqhttp", "wechat_native"} or event.get_extra("dfy_admitted"):
@@ -198,13 +228,57 @@ class Companion(Star):
                 if not conversation:
                     conversation = await manager.new_conversation(scope)
         ticket = "dfy:" + uuid.uuid4().hex
+        direct = self.direct_group_question(event)
+        receipt_state = {} if direct else None
+        if direct:
+            event.set_extra("dfy_fact_receipt", receipt_state)
         tickets[ticket] = (
             scope, self.is_owner(event), str(event.message_obj.message_id or ""), conversation,
             set(), image_followup, image_status, platform == "aiocqhttp", self.qq_sender_owner(event),
+            direct, receipt_state,
         )
         if len(tickets) > 2048:
             tickets.popitem(last=False)
         req.session_id = ticket
+
+    @filter.on_decorating_result(priority=-99999)
+    async def track_fact_delivery(self, event: AstrMessageEvent):
+        receipt = event.get_extra("dfy_fact_receipt")
+        if not receipt or event.get_extra("dfy_fact_send"):
+            return
+        result = event.get_result()
+        if result is None or not result.is_llm_result():
+            return
+        # respond_stage catches individual QQ send exceptions before calling after_message_sent.
+        # Track only this event so partial bubble delivery cannot confirm the whole answer.
+        original = event.send
+        status = {"sent": False, "failed": False, "original": original}
+        async def tracked(chain):
+            try:
+                result = await original(chain)
+            except Exception:
+                status["failed"] = True
+                raise
+            if any(isinstance(c, (Plain, Record)) for c in chain.chain):
+                status["sent"] = True
+            return result
+        event.send = tracked
+        event.set_extra("dfy_fact_send", status)
+
+    @filter.after_message_sent(priority=99999)
+    async def confirm_fact_delivery(self, event: AstrMessageEvent):
+        status = event.get_extra("dfy_fact_send")
+        if not status:
+            return
+        event.send = status["original"]
+        event.set_extra("dfy_fact_send", None)
+        if status["sent"] and not status["failed"]:
+            try:
+                reply = await bridge_request(event.get_extra("dfy_fact_receipt"), timeout=4)
+                if not reply.get("ok"):
+                    logger.warning("QQ fact reply receipt was not found")
+            except (OSError, TimeoutError, RuntimeError):
+                logger.warning("QQ fact reply receipt could not be recorded")
 
     @filter.command("补发生图")
     async def retry_image(self, event: AstrMessageEvent):

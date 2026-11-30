@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
-import { mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -172,4 +172,82 @@ test('fixed persona follows AstrBot edits while existing conversations and auxil
     assert.equal(fallback.fixedCard,null);
     assert.deepEqual(fallback.env.instructions,[edited,'继续聊']);
   }finally{db.close();await app.close();await rm(state,{recursive:true,force:true});}
+});
+
+test('directed QQ facts are released only after same-turn web evidence supports the answer',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'dfy-research-')), socket=join(dir,'s');
+  const app=await start({socket,state:dir,command:process.execPath,args:[fixture],deadline:12000});
+  const route='从格罗姆高营地往西，到近海潜水找入口。';
+  const question='魔兽无限服沉没之城入口在哪';
+  try{
+    for(const [scenario,q,expected,retries] of [
+      ['retry',question,route,1],['old',question,'没查准',1],['empty',question,'没查准',1],
+      ['failed',question,'没查准',1],['extra',question,'没查准',1],['fabricated',question,'没查准',1],
+      ['quest',question,'没查准',1],
+      ['fetch',question,route,0],['chat','你觉得这个副本好玩吗','我喜欢',0],
+      ['version','新版本星潮的通行证怎么获得','在港口找领航员。',0],
+      ['offline','不联网，魔兽无限服沉没之城入口在哪','没查准',0],
+    ]){
+      const binding=createHash('sha256').update(scenario).digest('hex');
+      await writeFile(join(dir,'workspace','research-scenario'),scenario);
+      const input={...base,binding,system:[scenario],qqDirect:{text:q},history:[{role:'user',content:q}],recent:[{role:'user',content:q}]};
+      const result=await ask(socket,input);
+      assert.equal(result.ok,true,scenario);
+      assert.ok(result.text.includes(expected),scenario+': '+result.text);
+      assert.ok(!/悲伤沼泽|钥匙/.test(result.text),scenario);
+      const lines=(await readFile(join(dir,'workspace','research-events'),'utf8')).trim().split('\n');
+      assert.equal(lines.filter(x=>x===scenario+':retry').length,retries,scenario);
+    }
+  }finally{await app.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('only a released reply follows the bound conversation across a bridge restart', async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'dfy-fact-history-')),socket=join(dir,'s');
+  const options={socket,state:dir,command:process.execPath,args:[fixture],deadline:5000};
+  const scenario=join(dir,'workspace','research-scenario');
+  let app=await start(options);
+  try{
+    const first=JSON.parse((await ask(socket,base)).text);
+    await writeFile(scenario,'retry');
+    const facts={...base,qqDirect:{text:'无限服沉没之城入口在哪',speaker:'test-actor'}};
+    const response=await ask(socket,facts), released=response.text;
+    assert.match(released,/格罗姆高/);
+    await writeFile(scenario,'normal');
+    const unsent=JSON.parse((await ask(socket,base)).text);
+    assert.ok(!JSON.stringify(unsent.env).includes(released));
+    assert.equal((await ask(socket,{binding:'c'.repeat(64),ackFact:response.factReceipt})).ok,false);
+    assert.equal((await ask(socket,{binding:base.binding,ackFact:response.factReceipt})).ok,true);
+    await app.close();
+    app=await start(options);
+    await writeFile(scenario,'normal');
+    const unrelated=JSON.parse((await ask(socket,{...base,binding:'c'.repeat(64)})).text);
+    assert.ok(!JSON.stringify(unrelated.env).includes(released));
+    const next=JSON.parse((await ask(socket,base)).text);
+    assert.equal(next.sid,first.sid);
+    assert.deepEqual(next.env.conversation.slice(0,2),[{role:'user',content:facts.qqDirect.text},{role:'assistant',content:released}]);
+    assert.doesNotMatch(JSON.stringify(next.env),/悲伤沼泽|钥匙/);
+    const again=JSON.parse((await ask(socket,base)).text);
+    assert.deepEqual(again.env.conversation,base.recent);
+  }finally{await app.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('quoted subjects survive two follow-ups by the same group speaker only', async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'dfy-fact-topic-')),socket=join(dir,'s');
+  const app=await start({socket,state:dir,command:process.execPath,args:[fixture],deadline:5000});
+  try{
+    await writeFile(join(dir,'workspace','research-scenario'),'version');
+    for(const direct of [
+      {speaker:'actor-one',text:'那它怎么拿？',reference:'星潮新版通行证'},
+      {speaker:'actor-one',text:'那前置呢？'}, {speaker:'actor-one',text:'那要几级？'},
+      {speaker:'actor-two',text:'那前置呢？'},
+    ]){
+      const reply=await ask(socket,{...base,qqDirect:direct});
+      assert.equal(reply.ok,true);
+      assert.equal((await ask(socket,{binding:base.binding,ackFact:reply.factReceipt})).ok,true);
+    }
+    const inputs=(await readFile(join(dir,'workspace','research-inputs'),'utf8')).trim().split('\n').map(x=>JSON.parse(x));
+    assert.equal(inputs[0].reference,'星潮新版通行证');
+    for(const i of [1,2]) assert.match(inputs[i].previousTopic,/星潮新版通行证/);
+    assert.equal(inputs[3].previousTopic,undefined);
+  }finally{await app.close();await rm(dir,{recursive:true,force:true});}
 });

@@ -71,6 +71,15 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
             event._has_send_oper = sent  # the real OneBot adapter sets this after await send succeeds
         return results
 
+    async def test_addressed_evaluation_passes_source_and_analysis_guidance_to_reply(self):
+        event = self.event(At(qq="11"), Plain("两条徒步线爬升相同，一条有碎石长下坡。第一次走选哪条？"))
+        result, = await self.consume(event)
+        instructions = result.system_prompt
+        self.assertIn("碎石长下坡", result.prompt)
+        self.assertIn("实际掌握的细节和理由", instructions)
+        self.assertNotIn("不负责分析", instructions)
+        self.assertNotIn("不要把依据、过程或来源说出来", instructions)
+
     async def test_actual_entry_recognises_direct_followups_and_releases_failed_send(self):
         self.plugin._check_probability_before_processing = AsyncMock(return_value=False)
         self.plugin._check_ai_decision = AsyncMock(return_value=False)

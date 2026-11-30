@@ -9,6 +9,32 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { start } from '../deploy/dsh-companion/server.mjs';
 import { updateShareConversation } from '../deploy/dsh-companion/share-conversation.mjs';
+import { updateAnswerPersona, updatePrivateAnswerStyle } from '../deploy/dsh-companion/answer-depth.mjs';
+
+test('answer depth follows the question across private config layouts and preserves personal boundaries', () => {
+  const role = '鲸鱼娘\n- **重度爱操心但尊重边界**：问几点先报时间，聊正事先把关键条件讲清，对方想听再展开。对方想讲讲时先听。\n其它段落';
+  const updated = updateAnswerPersona(role);
+  assert.match(updated, /理由/);
+  assert.ok(updated.endsWith('对方想讲讲时先听。\n其它段落'));
+  assert.equal(updateAnswerPersona(updated), updated);
+  assert.throws(() => updateAnswerPersona('另一张角色卡'));
+  for (const config of [
+    {reply_style_prompt:'旧设置', other:7},
+    {basic_config:{reply_style_prompt:'旧设置', keep:4}, other:7},
+    {basic_config:{reply_style_prompt:'旧设置', keep:4}, reply_style_prompt:'旧设置', other:7},
+  ]) {
+    const changed = updatePrivateAnswerStyle(config);
+    const style = changed.reply_style_prompt ?? changed.basic_config.reply_style_prompt;
+    assert.match(style, /为什么/);
+    assert.doesNotMatch(style, /至多三句|1~2/);
+    assert.equal(changed.other, 7);
+    assert.deepEqual(Object.keys(changed), Object.keys(config));
+    if (changed.basic_config) assert.equal(changed.basic_config.keep, 4);
+    if (changed.basic_config && changed.reply_style_prompt) assert.equal(changed.basic_config.reply_style_prompt, style);
+    assert.deepEqual(updatePrivateAnswerStyle(changed), changed);
+  }
+  assert.throws(() => updatePrivateAnswerStyle({other:7}));
+});
 
 test('sharing edits preserve the rest of the selected card and are repeatable', () => {
   const card = ['鲸鱼娘', '- **说自己的看法**：旧约定', '私聊与群聊', '- **一起看 B 站**：旧约定', ''].join('\r\n');

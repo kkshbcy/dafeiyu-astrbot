@@ -25,7 +25,8 @@ class SingingRoute(unittest.IsolatedAsyncioTestCase):
                                is_wake=True, message_str=text, stop_event=Mock(),
                                send=AsyncMock(), plain_result=lambda text: MessageEventResult().message(text),
                                chain_result=lambda chain: MessageEventResult(chain=chain),
-                               set_result=results.append, get_result=lambda: results[-1] if results else None)
+                               set_result=results.append, clear_result=results.clear,
+                               get_result=lambda: results[-1] if results else None)
 
     async def test_qq_defers_title_and_spoken_request_to_chat(self):
         for origin in ("qq:FriendMessage:1", "qq:GroupMessage:2"):
@@ -53,6 +54,7 @@ class SingingRoute(unittest.IsolatedAsyncioTestCase):
             sent = event.send.await_args.args[0].chain
             self.assertEqual(len(sent), 1)
             self.assertIsInstance(sent[0], Record)
+            self.assertIsNone(event.get_result())
             await MiMoTTSPlugin.mimo_sing_song(self.plugin, event, "", "再唱一遍")
         self.assertEqual(self.plugin._do_tts.await_count, 2)
 
@@ -60,11 +62,22 @@ class SingingRoute(unittest.IsolatedAsyncioTestCase):
         event = self.event("qq:FriendMessage:9", "唱两句")
         self.plugin._do_tts.side_effect = RuntimeError("internal-only detail")
         result = await MiMoTTSPlugin.mimo_sing_song(self.plugin, event, "", "晚风轻轻")
-        self.assertIsInstance(result.chain[0], Plain)
-        self.assertNotIn("internal-only", result.chain[0].text)
-        self.assertNotIn("正在", result.chain[0].text)
+        self.assertIsNone(result)
+        sent = event.send.await_args.args[0].chain
+        self.assertIsInstance(sent[0], Plain)
+        self.assertNotIn("internal-only", sent[0].text)
+        self.assertNotIn("正在", sent[0].text)
         self.plugin._do_tts.assert_awaited_once()
-        event.send.assert_not_awaited()
+        event.send.assert_awaited_once()
+
+    async def test_missing_send_ack_does_not_replay_the_song(self):
+        event = self.event("qq:GroupMessage:9", "唱两句")
+        event.send.side_effect = TimeoutError()
+        event.set_result(MessageEventResult().message("older result"))
+        self.assertIsNone(await MiMoTTSPlugin.mimo_sing_song(self.plugin, event, "", "晚风轻轻"))
+        self.assertIsNone(event.get_result())
+        event.send.assert_awaited_once()
+        self.plugin._do_tts.assert_awaited_once()
 
 
 if __name__ == "__main__":

@@ -23,17 +23,14 @@ and adaptive_triggers empty when the main AstrBot provider handles speech.
 
 --- a/handlers/nl_sing.py
 +++ b/handlers/nl_sing.py
-@@ -10,8 +10,9 @@
+@@ -10,6 +10,7 @@
  import asyncio
  import re
  import time
 +from astrbot.api import logger
 
--from astrbot.api.event import AstrMessageEvent, MessageChain
-+from astrbot.api.event import AstrMessageEvent, MessageChain, MessageEventResult
+ from astrbot.api.event import AstrMessageEvent, MessageChain
  from astrbot.api.message_components import Record
-
- from ..core.constants import MIMO_VOICE_LIST
 @@ -76,6 +77,9 @@
      """正则快路径：唤醒消息匹配「用X的声线唱<歌词>」等句式时直接演唱（零 LLM 依赖）。"""
      if not plugin.config.nl_sing_enabled:
@@ -54,24 +51,31 @@ and adaptive_triggers empty when the main AstrBot provider handles speech.
 -    立即返回、后台合成（避免阻塞 agent 循环数十秒）；
 -    未命中的风格名降级为一次性提示词。必须返回 str（llm_tool 规范）。
 -    """
-+) -> str | MessageEventResult:
++) -> str | None:
 +    """QQ returns a direct recording. Other adapters keep background delivery."""
      if not plugin.config.nl_sing_enabled or not plugin.config.nl_sing_tool:
          return "唱歌功能未开启。"
      lyrics = str(lyrics or "").strip()[:_NL_LYRICS_MAX]
-@@ -158,6 +158,15 @@
+@@ -158,6 +158,22 @@
 
      overrides, desc = build_sing_overrides(plugin, style, free_as_prompt=True)
      plugin._nl_sing_last[uid] = time.time()
 +    if event.get_platform_name() == "aiocqhttp":
++        reply = MessageChain(type="tool_direct_result").message("这次没唱成。")
 +        try:
 +            path = await plugin._do_tts(lyrics, uid, settings_override=overrides)
 +            if path:
-+                # A direct tool result ends AstrBot's turn after sending this recording.
-+                return event.chain_result([Record.fromFileSystem(str(path))])
++                reply = MessageChain(chain=[Record.fromFileSystem(str(path))], type="tool_direct_result")
 +        except Exception as exc:
 +            logger.warning("MiMo QQ singing failed (%s)", type(exc).__name__)
-+        return event.plain_result("这次没唱成。")
++        # The QQ group pipeline can visit the response stage again after direct delivery.
++        # Clear the pending result before sending so the tool executor cannot replay it.
++        event.clear_result()
++        try:
++            await event.send(reply)
++        except Exception as exc:
++            logger.warning("MiMo QQ song delivery failed (%s)", type(exc).__name__)
++        return None
      preview = lyrics[:20] + ("…" if len(lyrics) > 20 else "")
      asyncio.create_task(_sing_and_send(plugin, event, lyrics, uid, overrides))
      return "正在演唱（%s）：%s" % (desc, preview)

@@ -1,0 +1,77 @@
+SteveBaka/astrbot_plugin_mimo_tts v2.4.7 (4701f3a0).
+Apply in the installed plugin root with patch -p1. In MiMo enable both
+nl_sing_enabled and nl_sing_tool for semantic QQ singing. Leave auto_tts off
+and adaptive_triggers empty when the main AstrBot provider handles speech.
+
+--- a/main.py
++++ b/main.py
+@@ -286,11 +286,13 @@
+
+     @filter.llm_tool(name="mimo_sing_song")
+     async def mimo_sing_song(self, event: AstrMessageEvent, style: str, lyrics: str):
+-        """用指定歌声风格演唱一段歌词。仅在用户明确要求"唱歌/唱一段/用XX声线唱"时调用，歌词必须一字不改。
++        """对方想听你唱或哼一段时，用这个工具直接发歌声。结合当前对话判断他在请你唱、请你说话，还是只在聊音乐。
++        朗读、语音聊天和询问你会不会唱都可以照常回应。给了歌词就照唱，邀你即兴就自己写几句。
++        只点了已有歌曲时，不能根据歌名还原原曲旋律；可以问想听哪几句，以及是否接受自由旋律。
+
+         Args:
+             style(string): 唱歌风格组或音色名称（如"小雪"、"茉莉"），用户未指定时传空字符串；自由风格词（如"温柔甜美"）也可传入
+-            lyrics(string): 歌词原文，一字不改
++            lyrics(string): 实际要唱的歌词。保留对方给的原文；即兴时填本轮新写的短歌词，不把歌名或请求本身当歌词。
+         """
+         return await handle_nl_sing_tool(self, event, style, lyrics)
+
+--- a/handlers/nl_sing.py
++++ b/handlers/nl_sing.py
+@@ -10,8 +10,9 @@
+ import asyncio
+ import re
+ import time
++from astrbot.api import logger
+
+-from astrbot.api.event import AstrMessageEvent, MessageChain
++from astrbot.api.event import AstrMessageEvent, MessageChain, MessageEventResult
+ from astrbot.api.message_components import Record
+
+ from ..core.constants import MIMO_VOICE_LIST
+@@ -76,6 +77,9 @@
+     """正则快路径：唤醒消息匹配「用X的声线唱<歌词>」等句式时直接演唱（零 LLM 依赖）。"""
+     if not plugin.config.nl_sing_enabled:
+         return
++    if plugin.config.nl_sing_tool and event.get_platform_name() == "aiocqhttp":
++        # The admitted QQ conversation supplies the lyrics and chooses the medium.
++        return
+     if not getattr(event, "is_wake", False):
+         return
+     text = str(event.message_str or "").strip()
+@@ -137,12 +141,8 @@
+
+ async def handle_nl_sing_tool(
+     plugin, event: AstrMessageEvent, style: str, lyrics: str
+-) -> str:
+-    """LLM 工具兜底路径：自由措辞由 LLM 解析为 (style, lyrics) 后调用。
+-
+-    立即返回、后台合成（避免阻塞 agent 循环数十秒）；
+-    未命中的风格名降级为一次性提示词。必须返回 str（llm_tool 规范）。
+-    """
++) -> str | MessageEventResult:
++    """QQ returns a direct recording. Other adapters keep background delivery."""
+     if not plugin.config.nl_sing_enabled or not plugin.config.nl_sing_tool:
+         return "唱歌功能未开启。"
+     lyrics = str(lyrics or "").strip()[:_NL_LYRICS_MAX]
+@@ -158,6 +158,15 @@
+
+     overrides, desc = build_sing_overrides(plugin, style, free_as_prompt=True)
+     plugin._nl_sing_last[uid] = time.time()
++    if event.get_platform_name() == "aiocqhttp":
++        try:
++            path = await plugin._do_tts(lyrics, uid, settings_override=overrides)
++            if path:
++                # A direct tool result ends AstrBot's turn after sending this recording.
++                return event.chain_result([Record.fromFileSystem(str(path))])
++        except Exception as exc:
++            logger.warning("MiMo QQ singing failed (%s)", type(exc).__name__)
++        return event.plain_result("这次没唱成。")
+     preview = lyrics[:20] + ("…" if len(lyrics) > 20 else "")
+     asyncio.create_task(_sing_and_send(plugin, event, lyrics, uid, overrides))
+     return "正在演唱（%s）：%s" % (desc, preview)

@@ -73,6 +73,16 @@ class CompanionContractTest(unittest.TestCase):
                         self.assertEqual(tools, [schema["function"]] if main_turn and qq else [])
         self.assertEqual(self.bridge.allowed_tools([], True, True, qq=True), [])
 
+    def test_only_foreground_qq_can_request_singing(self):
+        schemas = [{"type": "function", "function": {"name": name}}
+                   for name in ("mimo_sing_song", "mimo_say")]
+        for owner in (False, True):
+            for main in (False, True):
+                for qq in (False, True):
+                    offered = self.bridge.allowed_tools(schemas, main, owner, qq=qq)
+                    self.assertEqual([t["name"] for t in offered],
+                                     ["mimo_sing_song"] if qq and main else [])
+
     def test_photo_ack_uses_the_current_tool_receipt_and_sounds_like_chat(self):
         packet = self.bridge.pack_messages([
             {"role": "user", "content": "发张自拍吧"},

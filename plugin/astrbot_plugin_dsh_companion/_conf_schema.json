@@ -1,4 +1,10 @@
 {
+  "qq_mention_only_groups": {
+    "description": "仅真实 @ 才接话的 QQ 群号",
+    "hint": "每行一个群号。只有直接 @ 机器人本人才会触发回复。",
+    "type": "list",
+    "default": []
+  },
   "owner_private_scopes": {
     "description": "主人私聊的完整会话标识",
     "hint": "填写 /sid 给出的完整主人私聊 UMO。QQ 为 实例ID:FriendMessage:QQ号，微信为 实例ID:FriendMessage:Native账号|private|编码后的会话ID。",

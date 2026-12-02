@@ -12,10 +12,12 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest, ProviderType
 from astrbot.core.provider.provider import Provider
 from astrbot.core.provider.register import register_provider_adapter, provider_cls_map, provider_registry
+from astrbot.core.star.star_handler import star_handlers_registry
 from .contract import (allowed_tools, check_proposal, conversation_key, natural_qq_image_reply,
                        owner_private, pack_messages, prepare_qq_image_reply)
 from .library import Library
 from .qq_images import is_image_followup
+from .qq_mentions import MentionPolicy
 from .turn_wait import TurnWait, WAIT_INSTRUCTIONS
 
 
@@ -138,6 +140,21 @@ class Companion(Star):
         self.config = config
         self.library = Library(StarTools.get_data_dir("astrbot_plugin_dsh_companion"))
         self._new_conversation_lock = asyncio.Lock()
+        self.mention_policy = MentionPolicy(config)
+
+    async def initialize(self):
+        self.mention_policy.install(star_handlers_registry)
+
+    @filter.on_plugin_loaded()
+    async def refresh_group_filters(self, _plugin):
+        self.mention_policy.install(star_handlers_registry)
+
+    async def terminate(self):
+        self.mention_policy.remove(star_handlers_registry)
+
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=99980)
+    async def observe_restricted_room(self, event: AstrMessageEvent):
+        await self.mention_policy.observe(self.context, event)
 
     def is_owner(self, event):
         platform = event.get_platform_name()

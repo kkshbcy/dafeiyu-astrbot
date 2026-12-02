@@ -12,7 +12,9 @@ from astrbot.api.message_components import At, Plain, Reply
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, Group, MessageMember, MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.star.star_handler import EventType, star_handlers_registry
 from data.plugins.astrbot_plugin_group_chat_plus import main as gcp
+from plugin.astrbot_plugin_dsh_companion.qq_mentions import MentionPolicy
 
 
 class EntryTest(unittest.IsolatedAsyncioTestCase):
@@ -287,6 +289,26 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.consume(event), [])
         self.assertEqual(event.get_extra("dfy_qq_turn"), "owner_silent")
         self.assertTrue(event.call_llm)
+
+    async def test_mention_only_room_rejects_owner_mentions_and_accepts_bot_mentions(self):
+        self.enable_owner()
+        policy = MentionPolicy({"qq_mention_only_groups": ["g"],
+                                "owner_private_scopes": ["qq:FriendMessage:555"]})
+        handler = next(h for h in star_handlers_registry
+                       if h.event_type == EventType.AdapterMessageEvent
+                       and h.handler_module_path == gcp.__name__ and h.handler_name == "on_group_message")
+        policy.install([handler])
+        self.addCleanup(policy.remove, [handler])
+        admitted = handler.event_filters[0]
+        for event in (self.event(Plain("小鱼，在吗")), self.event(Reply(id="x", sender_id=11)),
+                      self.event(At(qq="555"), Plain("报名入口在哪？"))):
+            self.assertFalse(admitted.filter(event, {}))
+            self.assertTrue(event.call_llm)
+        event = self.event(At(qq="11"), Plain("回我一下"))
+        self.assertTrue(admitted.filter(event, {}))
+        self.assertEqual(len(await self.consume(event)), 1)
+        self.assertEqual(event.get_extra("dfy_qq_turn"), "mention")
+        self.judge.text_chat.assert_not_awaited()
 
     async def test_owner_at_carries_through_burst_and_owner_reply_cancels_only_its_group(self):
         self.enable_owner()

@@ -23,6 +23,7 @@ class CompactGroupTurnTest(unittest.TestCase):
         self.assertNotIn("另一个人的下一条", str(result))
         self.assertLessEqual(len(result), 20)
         self.assertLessEqual(sum(len(r["text"]) for r in result), 2200)
+        self.assertEqual(compact.group_history(reversed(rows), 100), result)
         self.assertEqual(compact.group_history(rows, None), [])
 
     def test_memory_is_separated_and_bounded_without_removing_unrelated_context(self):
@@ -36,3 +37,12 @@ class CompactGroupTurnTest(unittest.TestCase):
         self.assertEqual(len(recalled), 3)
         self.assertLessEqual(sum(map(len, recalled)), 1500)
         self.assertNotIn("4444", str(recalled))
+
+    def test_unavailable_astrbot_skill_index_is_dropped_but_live_rules_remain(self):
+        system = ("固定角色\n\n## Skills\n\nYou have specialized skills and paths.\n\n"
+                  "### Available skills\n\nFile: `/private/example`\n\n### Skill rules\n\n"
+                  "7. **Failure handling** — Continue.\n\n【保护隐私】\n保持角色口吻。")
+        instructions, _ = compact.separate_memory(system, [])
+        self.assertNotIn("/private/example", instructions)
+        self.assertIn("固定角色", instructions)
+        self.assertIn("保护隐私", instructions)

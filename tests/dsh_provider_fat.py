@@ -57,8 +57,16 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
             await provider.text_chat(prompt=req.prompt, session_id=req.session_id)
             media = bridge.await_args.args[0]
             self.assertNotIn("question", media["qqCompact"])
+            self.assertEqual(media["qqCompact"]["message"], 5)
             self.assertIn("要剥掉", media["recent"][-1]["content"])
             self.assertEqual(packet["binding"], media["binding"])
+            get.side_effect = RuntimeError("history unavailable")
+            event.get_messages = lambda: [At(qq="999"), Plain(question)]
+            await plugin.bind_turn(event, req)
+            await provider.text_chat(prompt=req.prompt, session_id=req.session_id)
+            after_error = bridge.await_args.args[0]["qqCompact"]
+            self.assertIsNone(after_error["message"])
+            self.assertEqual(after_error["history"], [])
 
     async def test_generic_wait_is_optional_and_local_to_the_active_conversation(self):
         plugin = object.__new__(Companion)

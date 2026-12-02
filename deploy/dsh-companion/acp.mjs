@@ -12,7 +12,7 @@ export class Acp {
     // DSH can log prompts and account details on stderr. Keep them out of service logs.
     createInterface({input:this.proc.stderr}).on('line', line => {
       if (/^\[dafeiyu-public-search\] (ok|unavailable) [0-5]$/u.test(line) ||
-          /^\[dafeiyu-qq-context\] \d+ chars \d+ messages (explicit|lookup|direct|skipped|unavailable) \d+ ms$/u.test(line)) {
+          /^\[dafeiyu-qq-context\] \d+ chars \d+ messages (lookup|direct|skipped|unavailable) \d+ ms$/u.test(line)) {
         console.info(line);
       }
     });
@@ -33,8 +33,10 @@ export class Acp {
         clearTimeout(timer); this.pending.delete(packet.id);
         if (packet.error) {
           const error=new Error('DSH RPC '+String(packet.error.code));
+          const missing = 'session is not resumable: ' + sessionId;
           error.sessionMissing=method==='session/resume' && packet.error.code===-32602 &&
-            packet.error.message==='session is not resumable: '+sessionId;
+            (packet.error.message === missing || packet.error.message === 'Invalid params: ' + missing ||
+              packet.error.data?.details === missing);
           reject(error);
         }
         else resolve(packet.result);

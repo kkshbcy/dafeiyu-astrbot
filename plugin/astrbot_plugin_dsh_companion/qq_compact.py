@@ -8,6 +8,11 @@ MEMORY_ENTRY_LIMIT = 3
 MEMORY_ENTRY_BUDGET = 500
 MEMORY_BLOCK = re.compile(r"<RAG-Faiss-Memory>(.*?)</RAG-Faiss-Memory>", re.S)
 ENTRY = re.compile(r"(?m)^记忆 #\d+ / Memory #\d+\b")
+UNAVAILABLE_SKILLS = re.compile(
+    r"^## Skills\n\nYou have specialized skills[^\n]*\n\n### Available skills\n\n"
+    r"[\s\S]*?^### Skill rules\n\n[\s\S]*?^7\. \*\*Failure handling\*\*[^\n]*\n?",
+    re.M,
+)
 
 
 def group_history(rows, before_id):
@@ -15,9 +20,9 @@ def group_history(rows, before_id):
         return []
     recent = []
     remaining = HISTORY_BUDGET
-    for row in reversed(rows):
+    for row in sorted((item for item in rows if isinstance(item.id, int)), key=lambda item: item.id, reverse=True):
         row_id = row.id
-        if not isinstance(row_id, int) or row_id >= before_id:
+        if row_id >= before_id:
             continue
         content = row.content
         if not isinstance(content, dict) or content.get("type") not in {"user", "bot"}:
@@ -42,6 +47,8 @@ def group_history(rows, before_id):
 
 
 def separate_memory(system, parts):
+    # This provider offers its actual tool schemas. It cannot open AstrBot SKILL.md files.
+    system = UNAVAILABLE_SKILLS.sub("", system)
     recall = []
     for text in (system, *parts):
         for block in MEMORY_BLOCK.finditer(text):

@@ -1,0 +1,4 @@
+[
+  {"id":"acp","config":{"provider":"dafeiyu-fixture","model":"fixture"}},
+  {"insert":[{"id":"offline-public-search","name":"/runtime/fat-fixture.mjs"}]}
+]

@@ -110,11 +110,12 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
       cancel=()=>acp.send({method:'session/cancel',params:{sessionId:id}});
       signal.addEventListener('abort',cancel,{once:true});
       const envelope={instructions:personaTurn?.instructions ?? input.system,conversation:resume?input.recent:input.history};
-      if (compact && input.qqCompact.question && !input.qqCompact.followup) {
+      if (compact && input.qqCompact.question && (!input.qqCompact.followup || !resume)) {
         envelope.compact = compactContext(input.qqCompact, resume, cursor.get(id));
-        envelope.conversation = [];
+        envelope.compact.followup = input.qqCompact.followup === true;
+        envelope.conversation = envelope.compact.followup ? input.recent : [];
       } else {
-        const publicQuery = publicSearch && input.binding && !input.qqCompact?.followup && explicitPublicQuery(input.qqDirect?.text);
+        const publicQuery = publicSearch && input.binding && !compact && explicitPublicQuery(input.qqDirect?.text);
         if (publicQuery) envelope.publicQuery = publicQuery;
       }
       const text = promptHeader + '\n' + JSON.stringify(envelope);
@@ -126,7 +127,8 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
       const answer=texts.join('').trim();
       if(!call&&!answer)throw new Error('empty DSH reply');
       if(key && !resume)bind.run(key,id);
-      if (envelope.compact && Number.isSafeInteger(input.qqCompact.message)) {
+      if (compact && (!input.qqCompact.followup || envelope.compact) &&
+          Number.isSafeInteger(input.qqCompact.message)) {
         saveCursor.run(id, input.qqCompact.message);
       }
       return call?{ok:true,call}:{ok:true,text:answer};

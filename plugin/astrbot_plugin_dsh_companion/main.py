@@ -122,6 +122,7 @@ class Harness(Provider):
         packet["event"] = message_id
         if compact is not None:
             packet["qqCompact"] = {
+                "message": compact.get("message"),
                 **(compact if compact_text else {}),
                 "memory": recall, "extra": optional_context,
                 "followup": bool(tool_calls_result or any(row["role"] == "tool" for row in packet["recent"])),
@@ -244,17 +245,19 @@ class Companion(Star):
         if (event.get_platform_name() != "aiocqhttp" or not direct
                 or str(event.get_group_id()) not in self.config.get("qq_compact_groups", [])):
             return None
+        before = event.get_extra("_current_platform_message_history_id")
+        checkpoint = {"message": before if isinstance(before, int) else None}
+        # Give this room one DSH session for text and media so follow-ups can see both.
         if image_followup or any("://" in direct.get(key, "") for key in ("text", "reference")):
-            return {}
+            return checkpoint
         parts = event.get_messages()
         burst = event.get_extra("dfy_qq_burst_texts") or [part.text for part in parts if isinstance(part, Plain)]
         if sum(map(len, burst)) > 3000:
-            return {}
+            return checkpoint
         if any(not isinstance(part, (At, Plain, Reply)) or
                (isinstance(part, Reply) and any(not isinstance(item, (At, Plain)) for item in part.chain or ()))
                for part in parts):
-            return {}
-        before = event.get_extra("_current_platform_message_history_id")
+            return checkpoint
         rows = []
         if isinstance(before, int):
             try:
@@ -263,11 +266,12 @@ class Companion(Star):
                     page_size=HISTORY_LIMIT + 4,
                 )
             except Exception:
+                checkpoint["message"] = None
                 logger.warning("QQ compact history could not be read")
         return {
             "question": {**direct, "speaker": str(event.get_sender_name() or "群友")[:36]},
             "history": group_history(rows, before),
-            "message": before if isinstance(before, int) else None,
+            **checkpoint,
         }
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=99999)

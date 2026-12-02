@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+
+export const replyPolicyPatch = fileURLToPath(new URL('./reply-policy.patch.json', import.meta.url));
+const [basePrompt] = JSON.parse(readFileSync(replyPolicyPatch, 'utf8'));
 
 function removeCard(instructions, card) {
   for (const [index, value] of instructions.entries()) {
@@ -68,7 +72,10 @@ export function createFixedPersona(settings,state,connection) {
         if (!instructions) return null;
         if (slot?.card!==card) {
           if (slot?.users) return null;
-          writeFileSync(profile,JSON.stringify([{id:'system-prompt',config:{personaSuffix:card}}]),{mode:0o600});
+          // DSH overlays replace the complete plugin config, including personaPrefix.
+          writeFileSync(profile, JSON.stringify([
+            {...basePrompt, config: {...basePrompt.config, personaSuffix: card}},
+          ]), {mode: 0o600});
           slot?.connection.stop();
           slot={card,users:0,connection:connection(['--patch',profile])};
         }

@@ -4,7 +4,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Acp } from './acp.mjs';
-import { createFixedPersona } from './fixed-persona.mjs';
+import { createFixedPersona, replyPolicyPatch } from './fixed-persona.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
 const maxFrame=22*1024*1024;
@@ -157,6 +157,7 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
   if(!state||!socket||!command||!process.env.DAFEIYU_DSH_PATCH)throw new Error('Incomplete DSH service configuration');
   const database=process.env.DAFEIYU_DSH_PERSONA_DB,id=process.env.DAFEIYU_DSH_PERSONA_ID;
   const fixedPersona=database&&id ? {database,id} : undefined;
-  start({state,socket,command,args:['--profile','acp','--patch',process.env.DAFEIYU_DSH_PATCH],fixedPersona})
+  const args = ['--profile', 'acp', '--patch', process.env.DAFEIYU_DSH_PATCH, '--patch', replyPolicyPatch];
+  start({state,socket,command,args,fixedPersona})
     .then(()=>console.log('Official DSH ACP ready on private socket')).catch(()=>{console.error('Official DSH ACP startup failed');process.exit(1);});
 }

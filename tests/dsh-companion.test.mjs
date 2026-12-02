@@ -143,6 +143,11 @@ test('fixed persona follows AstrBot edits while existing conversations and auxil
       assert.deepEqual(turn.env.conversation,base.recent);
       assert(turn.knowsFirst);
     }
+    const [policy] = JSON.parse(await readFile(join(state, 'fixed-persona.patch.json'), 'utf8'));
+    assert.equal(policy.id, 'system-prompt');
+    assert.match(policy.config.personaPrefix, /明确要求你查找.*web_search/);
+    assert.match(policy.config.personaPrefix, /只向工具提交必要的公开关键词/);
+    assert.equal(policy.config.personaSuffix, card);
     const aux=await run({...base,binding:null,system:[card,'只描述图片']});
     assert.equal(aux.fixedCard,null);
     assert.deepEqual(aux.env.instructions,[card,'只描述图片']);

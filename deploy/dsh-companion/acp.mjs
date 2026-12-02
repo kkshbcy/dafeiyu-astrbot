@@ -10,7 +10,9 @@ export class Acp {
     this.dead = false;
     this.proc.stdin.on('error', () => this.stop());
     // DSH can log prompts and account details on stderr. Keep them out of service logs.
-    this.proc.stderr.resume();
+    createInterface({input:this.proc.stderr}).on('line', line => {
+      if (/^\[dafeiyu-public-search\] (ok|unavailable) [0-5]$/u.test(line)) console.info(line);
+    });
     this.proc.once('error', () => this.stop());
     this.proc.once('exit', () => this.stop());
     createInterface({input:this.proc.stdout}).on('line', line => {

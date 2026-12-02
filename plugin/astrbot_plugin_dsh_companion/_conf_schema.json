@@ -1,4 +1,10 @@
 {
+  "qq_compact_groups": {
+    "description": "使用精简上下文和主动搜索的 QQ 群",
+    "hint": "每行一个群号。该群在 DSH 使用独立的轻量续聊会话，旧会话仍可回看。",
+    "type": "list",
+    "default": []
+  },
   "qq_mention_only_groups": {
     "description": "仅真实 @ 才接话的 QQ 群号",
     "hint": "每行一个群号。只有直接 @ 机器人本人才会触发回复。",

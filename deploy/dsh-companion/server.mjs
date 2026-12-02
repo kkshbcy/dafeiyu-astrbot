@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Acp } from './acp.mjs';
 import { createFixedPersona, replyPolicyPatch } from './fixed-persona.mjs';
 import { explicitPublicQuery, promptHeader } from './public-search.mjs';
+import { compactBinding, compactContext } from './qq-context.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
 const maxFrame=22*1024*1024;
@@ -28,6 +29,9 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS bindings(k TEXT PRIMARY KEY,s TEXT NOT NULL);');
   const lookup=db.prepare('SELECT s FROM bindings WHERE k=?');
   const bind=db.prepare('INSERT INTO bindings(k,s) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET s=excluded.s');
+  db.exec('CREATE TABLE IF NOT EXISTS qq_context(s TEXT PRIMARY KEY, message_id INTEGER NOT NULL);');
+  const cursor=db.prepare('SELECT message_id FROM qq_context WHERE s=?');
+  const saveCursor=db.prepare('INSERT INTO qq_context VALUES(?,?) ON CONFLICT(s) DO UPDATE SET message_id=MAX(message_id,excluded.message_id)');
   let active=0;
   const busy=new Map();
   function connection(extraArgs=[]) {
@@ -63,6 +67,8 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
     const queued=new Promise(r=>{release=r;});
     if(input.binding) busy.set(input.binding,queued);
     let acp,id,path,cancel,personaTurn,failed=false,admitted=false,opened=false;
+    const compact = publicSearch && input.binding && input.qqCompact && typeof input.qqCompact === 'object';
+    const key = compact ? compactBinding(input.binding) : input.binding;
     try {
       if(previous) await previous;
       signal.throwIfAborted();
@@ -79,7 +85,7 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
         servers.push({name:'astrbot',command:process.execPath,args:[join(here,'proposals.mjs'),catalog],env:[]});
       }
       const sessionArgs={cwd,mcpServers:servers};
-      id=input.binding ? lookup.get(input.binding)?.s : undefined;
+      id=key ? lookup.get(key)?.s : undefined;
       let resume=Boolean(id);
       if(resume) {
         try { await acp.request('session/resume',{sessionId:id,...sessionArgs}); }
@@ -104,8 +110,13 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
       cancel=()=>acp.send({method:'session/cancel',params:{sessionId:id}});
       signal.addEventListener('abort',cancel,{once:true});
       const envelope={instructions:personaTurn?.instructions ?? input.system,conversation:resume?input.recent:input.history};
-      const publicQuery = publicSearch && input.binding && explicitPublicQuery(input.qqDirect?.text);
-      if (publicQuery) envelope.publicQuery = publicQuery;
+      if (compact && input.qqCompact.question && !input.qqCompact.followup) {
+        envelope.compact = compactContext(input.qqCompact, resume, cursor.get(id));
+        envelope.conversation = [];
+      } else {
+        const publicQuery = publicSearch && input.binding && !input.qqCompact?.followup && explicitPublicQuery(input.qqDirect?.text);
+        if (publicQuery) envelope.publicQuery = publicQuery;
+      }
       const text = promptHeader + '\n' + JSON.stringify(envelope);
       const result=await acp.request('session/prompt',{sessionId:id,prompt:[{type:'text',text},...input.images]},deadline);
       if(result?.stopReason!=='end_turn') throw new Error('DSH turn incomplete');
@@ -114,7 +125,10 @@ export async function start({state,socket,command,args,deadline=160000,fixedPers
       if(proposals.size&&!call)throw new Error('tool proposal failed');
       const answer=texts.join('').trim();
       if(!call&&!answer)throw new Error('empty DSH reply');
-      if(input.binding && !resume)bind.run(input.binding,id);
+      if(key && !resume)bind.run(key,id);
+      if (envelope.compact && Number.isSafeInteger(input.qqCompact.message)) {
+        saveCursor.run(id, input.qqCompact.message);
+      }
       return call?{ok:true,call}:{ok:true,text:answer};
     }catch(e){failed=true;throw e;}
     finally{

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.provider.entities import ProviderRequest
+from astrbot.api.message_components import At, Plain, Reply
 from plugin.astrbot_plugin_dsh_companion.library import Library
 from plugin.astrbot_plugin_dsh_companion.main import Companion, Harness
 from plugin.astrbot_plugin_dsh_companion.turn_wait import WAIT_INSTRUCTIONS
@@ -16,6 +17,49 @@ import json
 
 
 class EntryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_compact_qq_turn_keeps_raw_question_and_bounds_background(self):
+        plugin = object.__new__(Companion)
+        plugin.config = {"qq_compact_groups": ["615223376"]}
+        rows = [SimpleNamespace(id=i, sender_name="群友",
+                  content={"type": "user", "message": [{"type": "plain", "text": f"消息 {i}"}]})
+                for i in range(1, 7)]
+        get = AsyncMock(return_value=rows)
+        plugin.context = SimpleNamespace(get_registered_star=lambda _: None,
+                                         message_history_manager=SimpleNamespace(get=get))
+        extras = {"dfy_qq_turn": "mention", "_current_platform_message_history_id": 5}
+        question = "无限服盗贼团本前毕业装有哪些？"
+        event = SimpleNamespace(
+            get_platform_name=lambda: "aiocqhttp", get_platform_id=lambda: "qq",
+            get_group_id=lambda: "615223376", get_sender_id=lambda: "101",
+            get_sender_name=lambda: "甲", get_messages=lambda: [At(qq="999"), Plain(question)],
+            unified_msg_origin="qq:GroupMessage:615223376", message_str=question,
+            message_obj=SimpleNamespace(raw_message={}, message_str=question, message_id="5"),
+            get_extra=extras.get, set_extra=extras.__setitem__,
+        )
+        req = ProviderRequest(prompt="要剥掉的群聊大包" * 2000, system_prompt="角色和心境")
+        req.conversation = SimpleNamespace(cid="group-cid")
+        await plugin.bind_turn(event, req)
+        provider = Harness({"id": "chat", "type": "dsh_companion_acp"}, {})
+        bridge = AsyncMock(return_value={"ok": True, "text": "结果"})
+        with patch("plugin.astrbot_plugin_dsh_companion.main.bridge_request", bridge):
+            await provider.text_chat(prompt=req.prompt, session_id=req.session_id, system_prompt=req.system_prompt,
+                extra_user_content_parts=[{"text": "<RAG-Faiss-Memory>\n记忆 #1 / Memory #1\n"
+                                                   + "回忆" * 4000 + "</RAG-Faiss-Memory>"}])
+            packet = bridge.await_args.args[0]
+            self.assertEqual(packet["recent"][-1]["content"], question)
+            self.assertEqual(packet["qqCompact"]["question"]["speaker"], "甲")
+            self.assertEqual([r["id"] for r in packet["qqCompact"]["history"]], [1, 2, 3, 4])
+            self.assertLessEqual(sum(map(len, packet["qqCompact"]["memory"])), 1500)
+            self.assertNotIn("要剥掉", json.dumps(packet, ensure_ascii=False))
+            get.assert_awaited_once_with(platform_id="qq", user_id=event.unified_msg_origin, page_size=24)
+            event.get_messages = lambda: [At(qq="999"), Plain("请看 https://www.bilibili.com/video/BV1")]
+            await plugin.bind_turn(event, req)
+            await provider.text_chat(prompt=req.prompt, session_id=req.session_id)
+            media = bridge.await_args.args[0]
+            self.assertNotIn("question", media["qqCompact"])
+            self.assertIn("要剥掉", media["recent"][-1]["content"])
+            self.assertEqual(packet["binding"], media["binding"])
+
     async def test_generic_wait_is_optional_and_local_to_the_active_conversation(self):
         plugin = object.__new__(Companion)
         plugin.config = {}
